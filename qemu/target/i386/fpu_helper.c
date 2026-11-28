@@ -1795,6 +1795,13 @@ void update_mxcsr_status(CPUX86State *env)
 
     /* set flush to zero */
     set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->fp_status);
+
+    /* Unicorn (mojave): translate SSE math inline only in the default mode */
+    if ((mxcsr & (SSE_RC_MASK | SSE_DAZ)) == SSE_RC_NEAR) {
+        env->hflags &= ~HF_MJ_SSE_SOFT_MASK;
+    } else {
+        env->hflags |= HF_MJ_SSE_SOFT_MASK;
+    }
 }
 
 void helper_ldmxcsr(CPUX86State *env, uint32_t val)

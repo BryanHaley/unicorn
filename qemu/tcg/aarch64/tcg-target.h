@@ -132,6 +132,9 @@ typedef enum {
 #define TCG_TARGET_HAS_v128             1
 #define TCG_TARGET_HAS_v256             0
 
+/* Unicorn (mojave): see tcg_out_mj_sse_fop */
+#define TCG_TARGET_HAS_mj_sse           1
+
 #define TCG_TARGET_HAS_andc_vec         1
 #define TCG_TARGET_HAS_orc_vec          1
 #define TCG_TARGET_HAS_not_vec          1

@@ -1910,6 +1910,83 @@ static void tcg_out_qemu_st(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
 #endif /* CONFIG_SOFTMMU */
 }
 
+/*
+ * Unicorn (mojave): an SSE add, sub, mul or div (op 0-3) on the xmm registers
+ * at env offsets doff and soff, in NEON. form is ps, pd, ss or sd (0-3). The
+ * host FPCR is left at its default (round to nearest, no flush to zero), which
+ * matches MXCSR when the translator picks this. A NaN result takes the longer
+ * path to get x86's NaN: the first operand's NaN quieted, else the second's
+ * (which NEON already gives), else the default NaN with x86's sign.
+ * Scalars go through a general register: the code around them moves xmm
+ * values that way, and a load waits much longer on a store from the other
+ * register file.
+ */
+static void tcg_out_mj_sse_fop(TCGContext *s, intptr_t doff, intptr_t soff,
+                               int op, int form)
+{
+    static const uint32_t vec_ops[4] = {
+        0x0e20d400, 0x0ea0d400, 0x2e20dc00, 0x2e20fc00  /* fadd fsub fmul fdiv */
+    };
+    static const uint32_t scalar_ops[4] = {
+        0x1e202800, 0x1e203800, 0x1e200800, 0x1e201800
+    };
+    enum { T0 = 27, T1 = 28, A = 29, B = 30, R = 31 };
+    bool scalar = form >= 2;
+    uint32_t q = 1u << 30, sz = (uint32_t)(form & 1) << 22;
+    TCGType type = !scalar ? TCG_TYPE_V128 : form & 1 ? TCG_TYPE_I64 : TCG_TYPE_I32;
+    tcg_insn_unit *to_nan, *to_done;
+    ptrdiff_t d;
+
+    if (scalar) {
+        /* fmov from a general register, d or s */
+        uint32_t fmov_in = form & 1 ? 0x9e670000 : 0x1e270000;
+        tcg_out_ld(s, type, TCG_REG_TMP, TCG_AREG0, doff);
+        tcg_out32(s, fmov_in | TCG_REG_TMP << 5 | A);
+        tcg_out_ld(s, type, TCG_REG_TMP, TCG_AREG0, soff);
+        tcg_out32(s, fmov_in | TCG_REG_TMP << 5 | B);
+        tcg_out32(s, scalar_ops[op] | sz | B << 16 | A << 5 | R);
+        tcg_out32(s, 0x1e202000 | sz | R << 16 | R << 5);       /* fcmp r, r */
+    } else {
+        tcg_out_ld(s, type, TCG_REG_V0 + A, TCG_AREG0, doff);
+        tcg_out_ld(s, type, TCG_REG_V0 + B, TCG_AREG0, soff);
+        tcg_out32(s, vec_ops[op] | q | sz | B << 16 | A << 5 | R);
+        tcg_out32(s, 0x0e20e400 | q | sz | R << 16 | R << 5 | T0); /* fcmeq */
+        tcg_out32(s, 0x6e31a800 | T0 << 5 | T0);              /* uminv b */
+        tcg_out32(s, 0x0e013c00 | T0 << 5 | TCG_REG_TMP);     /* umov w, b[0] */
+    }
+    to_nan = s->code_ptr;
+    tcg_out32(s, 0);
+    if (scalar) {
+        /* fmov to a general register; the offset is small enough that the
+           store doesn't need TCG_REG_TMP for it */
+        tcg_debug_assert(doff >= 0 && doff < 0x4000);
+        tcg_out32(s, (form & 1 ? 0x9e660000 : 0x1e260000) | R << 5 | TCG_REG_TMP);
+        tcg_out_st(s, type, TCG_REG_TMP, TCG_AREG0, doff);
+    } else {
+        tcg_out_st(s, type, TCG_REG_V0 + R, TCG_AREG0, doff);
+    }
+    to_done = s->code_ptr;
+    tcg_out32(s, 0);
+
+    d = s->code_ptr - to_nan;
+    *to_nan = scalar ? 0x54000006 | (d & 0x7ffff) << 5           /* b.vs */
+                     : 0x34000000 | (d & 0x7ffff) << 5 | TCG_REG_TMP; /* cbz */
+    /* Lanes the store leaves out don't matter, so use whole vectors. */
+    tcg_out32(s, 0x0e20e400 | q | sz | A << 16 | A << 5 | T1);  /* t1 = a is a number */
+    tcg_out32(s, 0x0e20d400 | q | sz | A << 16 | A << 5 | T0);  /* t0 = a quieted */
+    tcg_out32(s, 0x2ee01c00 | q | T1 << 16 | T0 << 5 | R);      /* bif r, t0, t1 */
+    tcg_out32(s, 0x0e20e400 | q | sz | B << 16 | B << 5 | T0);  /* t0 = b is a number */
+    tcg_out32(s, 0x0e201c00 | q | T1 << 16 | T0 << 5 | T0);     /* and t0, t0, t1 */
+    tcg_out32(s, 0x0e20e400 | q | sz | R << 16 | R << 5 | T1);  /* t1 = r is a number */
+    tcg_out32(s, 0x0e601c00 | q | T1 << 16 | T0 << 5 | T0);     /* bic t0, t0, t1 */
+    tcg_out32(s, 0x2ea0f800 | q | sz | R << 5 | T1);            /* fneg t1, r */
+    tcg_out32(s, 0x2ea01c00 | q | T0 << 16 | T1 << 5 | R);      /* bit r, t1, t0 */
+    tcg_out_st(s, type, TCG_REG_V0 + R, TCG_AREG0, doff);
+
+    d = s->code_ptr - to_done;
+    *to_done = 0x14000000 | (d & 0x3ffffff);                    /* b */
+}
+
 static void tcg_out_op(TCGContext *s, TCGOpcode opc,
                        const TCGArg args[TCG_MAX_OP_ARGS],
                        const int const_args[TCG_MAX_OP_ARGS])
@@ -2316,6 +2393,22 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
         tcg_out_mb(s, a0);
         break;
 
+    case INDEX_op_mj_sse_fop:
+        tcg_out_mj_sse_fop(s, a0, a1, a2 & 3, a2 >> 2);
+        break;
+    case INDEX_op_mj_ld128:
+        tcg_out_ldst_r(s, I3312_LDRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, a0);
+        tcg_out_st(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
+        break;
+    case INDEX_op_mj_st128:
+        tcg_out_ld(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
+        tcg_out_ldst_r(s, I3312_STRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, a0);
+        break;
+    case INDEX_op_mj_mov128:
+        tcg_out_ld(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
+        tcg_out_st(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a0);
+        break;
+
     case INDEX_op_mov_i32:  /* Always emitted via tcg_out_mov.  */
     case INDEX_op_mov_i64:
     case INDEX_op_movi_i32: /* Always emitted via tcg_out_movi.  */
@@ -2635,6 +2728,8 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
 
     switch (op) {
     case INDEX_op_goto_ptr:
+    case INDEX_op_mj_ld128:
+    case INDEX_op_mj_st128:
         return &r;
 
     case INDEX_op_ld8u_i32:
@@ -2848,6 +2943,11 @@ static void tcg_target_init(TCGContext *s)
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_TMP);
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X18); /* platform register */
     tcg_regset_set_reg(s->reserved_regs, TCG_VEC_TMP);
+    /* Unicorn (mojave): for tcg_out_mj_sse_fop, with TCG_VEC_TMP */
+    tcg_regset_set_reg(s->reserved_regs, TCG_REG_V27);
+    tcg_regset_set_reg(s->reserved_regs, TCG_REG_V28);
+    tcg_regset_set_reg(s->reserved_regs, TCG_REG_V29);
+    tcg_regset_set_reg(s->reserved_regs, TCG_REG_V30);
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X28); /* mj_direct_base */
 }
 

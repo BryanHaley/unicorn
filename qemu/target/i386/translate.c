@@ -3054,6 +3054,15 @@ static inline void gen_ldo_env_A0(DisasContext *s, int offset)
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
     int mem_index = s->mem_index;
 
+#ifdef TCG_TARGET_HAS_mj_sse
+    /* Unicorn (mojave): one 16-byte copy, so a 16-byte read of it later
+       doesn't wait on two 8-byte writes */
+    if (s->uc->mj_direct) {
+        tcg_gen_op2(tcg_ctx, INDEX_op_mj_ld128, tcgv_i64_arg(tcg_ctx, s->A0), offset);
+        return;
+    }
+#endif
+
     tcg_gen_qemu_ld_i64(tcg_ctx, s->tmp1_i64, s->A0, mem_index, MO_LEQ);
     tcg_gen_st_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_env, offset + offsetof(ZMMReg, ZMM_Q(0)));
     tcg_gen_addi_tl(tcg_ctx, s->tmp0, s->A0, 8);
@@ -3066,6 +3075,13 @@ static inline void gen_sto_env_A0(DisasContext *s, int offset)
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
     int mem_index = s->mem_index;
 
+#ifdef TCG_TARGET_HAS_mj_sse
+    if (s->uc->mj_direct) {
+        tcg_gen_op2(tcg_ctx, INDEX_op_mj_st128, tcgv_i64_arg(tcg_ctx, s->A0), offset);
+        return;
+    }
+#endif
+
     tcg_gen_ld_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_env, offset + offsetof(ZMMReg, ZMM_Q(0)));
     tcg_gen_qemu_st_i64(tcg_ctx, s->tmp1_i64, s->A0, mem_index, MO_LEQ);
     tcg_gen_addi_tl(tcg_ctx, s->tmp0, s->A0, 8);
@@ -3076,6 +3092,11 @@ static inline void gen_sto_env_A0(DisasContext *s, int offset)
 static inline void gen_op_movo(DisasContext *s, int d_offset, int s_offset)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+#ifdef TCG_TARGET_HAS_mj_sse
+    tcg_gen_op2(tcg_ctx, INDEX_op_mj_mov128, d_offset, s_offset);
+    return;
+#endif
 
     tcg_gen_ld_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_env, s_offset + offsetof(ZMMReg, ZMM_Q(0)));
     tcg_gen_st_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_env, d_offset + offsetof(ZMMReg, ZMM_Q(0)));
@@ -4891,6 +4912,17 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
             sse_fn_eppt = (SSEFunc_0_eppt)sse_fn_epp;
             sse_fn_eppt(tcg_ctx, tcg_ctx->cpu_env, s->ptr0, s->ptr1, s->A0);
             break;
+#ifdef TCG_TARGET_HAS_mj_sse
+        /* Unicorn (mojave): add, mul, sub and div in host vector code */
+        case 0x58: case 0x59: case 0x5c: case 0x5e:
+            if (is_xmm && !(s->flags & HF_MJ_SSE_SOFT_MASK)) {
+                static const int ops[7] = { 0, 2, 0, 0, 1, 0, 3 };
+                tcg_gen_op3(tcg_ctx, INDEX_op_mj_sse_fop, op1_offset, op2_offset,
+                            ops[b - 0x58] | b1 << 2);
+                break;
+            }
+            /* fall through */
+#endif
         default:
             tcg_gen_addi_ptr(tcg_ctx, s->ptr0, tcg_ctx->cpu_env, op1_offset);
             tcg_gen_addi_ptr(tcg_ctx, s->ptr1, tcg_ctx->cpu_env, op2_offset);
@@ -8980,6 +9012,10 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             }
             gen_lea_modrm(env, s, modrm);
             gen_helper_fxrstor(tcg_ctx, tcg_ctx->cpu_env, s->A0);
+            /* Unicorn (mojave): MXCSR changes how SSE math is translated */
+            gen_update_cc_op(s);
+            gen_jmp_im(s, s->pc - s->cs_base);
+            gen_eob(s);
             break;
 
         CASE_MODRM_MEM_OP(2): /* ldmxcsr */
@@ -8993,6 +9029,10 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_lea_modrm(env, s, modrm);
             tcg_gen_qemu_ld_i32(tcg_ctx, s->tmp2_i32, s->A0, s->mem_index, MO_LEUL);
             gen_helper_ldmxcsr(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32);
+            /* Unicorn (mojave): MXCSR changes how SSE math is translated */
+            gen_update_cc_op(s);
+            gen_jmp_im(s, s->pc - s->cs_base);
+            gen_eob(s);
             break;
 
         CASE_MODRM_MEM_OP(3): /* stmxcsr */

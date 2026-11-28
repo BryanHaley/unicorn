@@ -48,6 +48,17 @@ DEF(br, 0, 0, 1, TCG_OPF_BB_END)
 
 DEF(mb, 0, 0, 1, 0)
 
+/* Unicorn (mojave): SSE float math on two xmm registers in env. The constant
+   args are the destination's offset, the source's offset and the operation. */
+#ifdef TCG_TARGET_HAS_mj_sse
+DEF(mj_sse_fop, 0, 0, 3, 0)
+/* 16 bytes between flat guest memory at the address and env at the offset,
+   or from one env offset to another */
+DEF(mj_ld128, 0, 1, 1, TCG_OPF_64BIT)
+DEF(mj_st128, 0, 1, 1, TCG_OPF_64BIT)
+DEF(mj_mov128, 0, 0, 2, 0)
+#endif
+
 DEF(mov_i32, 1, 1, 0, TCG_OPF_NOT_PRESENT)
 DEF(movi_i32, 1, 0, 1, TCG_OPF_NOT_PRESENT)
 DEF(setcond_i32, 1, 2, 1, 0)
