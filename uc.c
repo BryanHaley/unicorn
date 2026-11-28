@@ -1311,6 +1311,12 @@ uint64_t uc_mojave_invalid_addr(uc_engine *uc)
     return uc->invalid_addr;
 }
 
+UNICORN_EXPORT
+uint64_t uc_mojave_guest_pc(uc_engine *uc, uintptr_t host_pc)
+{
+    return uc->mj_guest_pc ? uc->mj_guest_pc(uc, host_pc) : 0;
+}
+
 // return target index where a memory region at the address exists, or could be
 // inserted
 //

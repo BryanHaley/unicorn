@@ -1105,6 +1105,14 @@ UNICORN_EXPORT
 uint64_t uc_mojave_invalid_addr(uc_engine *uc);
 
 /*
+ Unicorn (mojave): the guest address of the block whose translated code holds
+ host address host_pc, or 0. Only call it while the engine's thread is stopped
+ in translated code or a helper it called, as the lookup isn't locked.
+*/
+UNICORN_EXPORT
+uint64_t uc_mojave_guest_pc(uc_engine *uc, uintptr_t host_pc);
+
+/*
  Register callback for a hook event.
  The callback will be run when the hook event is hit.
 

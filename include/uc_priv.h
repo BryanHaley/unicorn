@@ -413,6 +413,8 @@ struct uc_struct {
     // Unicorn (mojave): guest address g is at host mj_direct_base + g
     bool mj_direct;
     uintptr_t mj_direct_base;
+    // Unicorn (mojave): the guest pc of the block that host code at p is in
+    uint64_t (*mj_guest_pc)(struct uc_struct *uc, uintptr_t p);
     bool no_exit_request; // Disable check_exit_request temporarily. A
                           // workaround to treat the IT block as a whole block.
     bool init_done;       // Whether the initialization is done.

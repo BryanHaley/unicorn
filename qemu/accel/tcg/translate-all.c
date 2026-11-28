@@ -1147,6 +1147,19 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     tb_invalidate_phys_range(uc, start, end);
 }
 
+static uint64_t mj_guest_pc(struct uc_struct *uc, uintptr_t p)
+{
+    TCGContext *s = uc->tcg_ctx;
+    uintptr_t buf = (uintptr_t)s->code_gen_buffer;
+    TranslationBlock *tb;
+
+    if (p < buf || p >= buf + s->code_gen_buffer_size) {
+        return 0;
+    }
+    tb = tcg_tb_lookup(s, p);
+    return tb ? tb->pc : 0;
+}
+
 static uc_err uc_gen_tb(struct uc_struct *uc, uint64_t addr, uc_tb *out_tb) 
 {
     TranslationBlock *tb;
@@ -1228,6 +1241,7 @@ void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size)
     uc->uc_invalidate_tb = uc_invalidate_tb;
     uc->uc_gen_tb = uc_gen_tb;
     uc->tb_flush = uc_tb_flush;
+    uc->mj_guest_pc = mj_guest_pc;
 
     /* Inline hooks optimization */
     uc->add_inline_hook = uc_add_inline_hook;
