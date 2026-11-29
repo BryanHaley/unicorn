@@ -999,7 +999,14 @@ static inline int64_t cpu_get_host_ticks(void)
    totally wrong, but hopefully better than nothing.  */
 static inline int64_t cpu_get_host_ticks(void)
 {
+#ifdef __APPLE__
+    // Unicorn (mojave): the uptime clock, as mach_absolute_time counts it.
+    // CLOCK_MONOTONIC also counts sleep, so guest deadlines would drift from
+    // the host's timers after the Mac sleeps.
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
     return get_clock();
+#endif
 }
 #endif
 
