@@ -1861,6 +1861,74 @@ static TCGReg mj_index(TCGContext *s, TCGReg addr)
     return TCG_REG_TMP;
 }
 
+/* Unicorn (mojave): with guest threads running in parallel, guest memory
+   keeps x86's order (TSO): aligned loads are LDAPR and aligned stores STLR,
+   which allow only the store-then-load reordering x86 allows. Those fault on
+   a misaligned address, which x86 code makes freely, so that case is a plain
+   access with a barrier. */
+static bool mj_tso(TCGContext *s)
+{
+    return s->tb_cflags & CF_PARALLEL;
+}
+
+/* The host address in TMP, and for wider accesses a branch to the
+   misaligned case 3 instructions on. */
+static void mj_tso_addr(TCGContext *s, TCGReg addr, MemOp size)
+{
+    tcg_out_insn(s, 3502, ADD, TCG_TYPE_I64, TCG_REG_TMP, TCG_REG_X28, mj_index(s, addr));
+    if (size != MO_8) {
+        tcg_out_logicali(s, (AArch64Insn)0x72000000 /* ANDS */, TCG_TYPE_I64, TCG_REG_XZR, TCG_REG_TMP,
+                         (1u << size) - 1);
+        tcg_out32(s, 0x54000000 | 3 << 5 | COND_NE); /* b.ne misaligned */
+    }
+}
+
+static void mj_ld_tso(TCGContext *s, MemOp memop, TCGType ext, TCGReg data, TCGReg addr)
+{
+    static const uint32_t ldapr[4] = { 0x38bfc000, 0x78bfc000, 0xb8bfc000, 0xf8bfc000 };
+    static const AArch64Insn ldr[4] = { I3312_LDRB, I3312_LDRH, I3312_LDRW, I3312_LDRX };
+    MemOp size = memop & MO_SIZE;
+    mj_tso_addr(s, addr, size);
+    tcg_out32(s, ldapr[size] | TCG_REG_TMP << 5 | data);
+    if (size != MO_8) {
+        tcg_out32(s, 0x14000003); /* b done */
+        tcg_out_ldst_r(s, ldr[size], data, TCG_REG_TMP, TCG_TYPE_I64, TCG_REG_XZR);
+        tcg_out_mb(s, TCG_MO_LD_LD | TCG_MO_LD_ST);
+    }
+    if (memop & MO_BSWAP) {
+        if (size == MO_16) {
+            tcg_out_rev16(s, data, data);
+        } else if (size == MO_32) {
+            tcg_out_rev32(s, data, data);
+        } else if (size == MO_64) {
+            tcg_out_rev64(s, data, data);
+        }
+    }
+    if ((memop & MO_SIGN) && size < MO_64) {
+        tcg_out_sxt(s, size == MO_32 ? TCG_TYPE_I64 : ext, size, data, data);
+    }
+}
+
+static void mj_st_tso(TCGContext *s, MemOp memop, TCGReg data, TCGReg addr)
+{
+    static const uint32_t stlr[4] = { 0x089ffc00, 0x489ffc00, 0x889ffc00, 0xc89ffc00 };
+    static const AArch64Insn str[4] = { I3312_STRB, I3312_STRH, I3312_STRW, I3312_STRX };
+    MemOp size = memop & MO_SIZE;
+    if ((memop & MO_BSWAP) && data != TCG_REG_XZR) {
+        /* the swap needs TMP, so a barrier and a plain store */
+        tcg_out_mb(s, TCG_MO_ALL);
+        tcg_out_qemu_st_direct(s, memop, data, TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr));
+        return;
+    }
+    mj_tso_addr(s, addr, size);
+    tcg_out32(s, stlr[size] | TCG_REG_TMP << 5 | data);
+    if (size != MO_8) {
+        tcg_out32(s, 0x14000003); /* b done */
+        tcg_out_mb(s, TCG_MO_ALL);
+        tcg_out_ldst_r(s, str[size], data, TCG_REG_TMP, TCG_TYPE_I64, TCG_REG_XZR);
+    }
+}
+
 static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
                             TCGMemOpIdx oi, TCGType ext)
 {
@@ -1871,6 +1939,10 @@ static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
     tcg_insn_unit *label_ptr;
 
     if (s->uc->mj_direct) {
+        if (mj_tso(s)) {
+            mj_ld_tso(s, memop, ext, data_reg, addr_reg);
+            return;
+        }
         tcg_out_qemu_ld_direct(s, memop, ext, data_reg,
                                TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         return;
@@ -1901,6 +1973,10 @@ static void tcg_out_qemu_st(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
     tcg_insn_unit *label_ptr;
 
     if (s->uc->mj_direct) {
+        if (mj_tso(s)) {
+            mj_st_tso(s, memop, data_reg, addr_reg);
+            return;
+        }
         tcg_out_qemu_st_direct(s, memop, data_reg,
                                TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         return;
@@ -2409,10 +2485,16 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
         break;
     case INDEX_op_mj_ld128:
         tcg_out_ldst_r(s, I3312_LDRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, mj_index(s, a0));
+        if (mj_tso(s)) { /* no ordered form for vector registers on M1 */
+            tcg_out_mb(s, TCG_MO_LD_LD | TCG_MO_LD_ST);
+        }
         tcg_out_st(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
         break;
     case INDEX_op_mj_st128:
         tcg_out_ld(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
+        if (mj_tso(s)) {
+            tcg_out_mb(s, TCG_MO_ALL);
+        }
         tcg_out_ldst_r(s, I3312_STRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, mj_index(s, a0));
         break;
     case INDEX_op_mj_mov128:

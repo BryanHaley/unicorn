@@ -332,11 +332,36 @@ static inline void cpu_handle_debug_exception(CPUState *cpu)
     cc->debug_excp_handler(cpu);
 }
 
+/* Unicorn (mojave): atomics the host can't do in one instruction (an
+   unaligned cmpxchg8b, say) run as a one-instruction block without
+   CF_PARALLEL, one thread at a time. */
+static int atomic_step_lock;
+static __thread bool atomic_step_held;
+
+static void atomic_step_release(void)
+{
+    if (atomic_step_held) {
+        atomic_step_held = false;
+        __atomic_store_n(&atomic_step_lock, 0, __ATOMIC_RELEASE);
+    }
+}
+
 static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 {
     bool catched = false;
     struct uc_struct *uc = cpu->uc;
     struct hook *hook;
+
+    if (cpu->exception_index == EXCP_ATOMIC) {
+        cpu->exception_index = -1;
+        cpu->cflags_next_tb = (curr_cflags() & ~CF_PARALLEL) | 1;
+        if (!atomic_step_held) {
+            while (__atomic_exchange_n(&atomic_step_lock, 1, __ATOMIC_ACQUIRE))
+                ;
+            atomic_step_held = true;
+        }
+        return false;
+    }
 
     // printf(">> exception index = %u\n", cpu->exception_index); qq
 
@@ -587,6 +612,7 @@ int cpu_exec(struct uc_struct *uc, CPUState *cpu)
 #endif /* buggy compiler */
 
         assert_no_pages_locked();
+        atomic_step_release();
     }
 
     /* if an exception is pending, we execute it here */
@@ -614,12 +640,14 @@ int cpu_exec(struct uc_struct *uc, CPUState *cpu)
                 continue;
             }
             cpu_loop_exec_tb(cpu, tb, &last_tb, &tb_exit);
+            atomic_step_release();
             /* Try to align the host and virtual clocks
                if the guest is in advance */
             // align_clocks(&sc, cpu);
         }
     }
 
+    atomic_step_release();
     // Unicorn: Clear any TCG exit flag that might have been left set by exit requests
     uc->cpu->tcg_exit_req = 0;
 

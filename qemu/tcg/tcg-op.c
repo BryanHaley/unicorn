@@ -2875,9 +2875,8 @@ void check_exit_request(TCGContext *tcg_ctx)
 static void tcg_gen_req_mo(TCGContext *tcg_ctx, TCGBar type)
 {
     /*
-     * Unicorn (mojave): no barrier around every guest load and store. Locked
-     * instructions and fences still order memory; plain accesses get the
-     * host's weaker ordering, which code that synchronizes properly is fine with.
+     * Unicorn (mojave): no barrier around every guest load and store; the
+     * aarch64 backend orders them itself (mj_tso).
      */
     return;
 #ifdef TCG_GUEST_DEFAULT_MO
