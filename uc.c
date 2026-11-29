@@ -1306,6 +1306,12 @@ void uc_mojave_direct_memory(uc_engine *uc, void *base)
 }
 
 UNICORN_EXPORT
+void uc_mojave_addr_mask(uc_engine *uc, uint64_t mask)
+{
+    uc->mj_addr_mask = mask;
+}
+
+UNICORN_EXPORT
 uint64_t uc_mojave_invalid_addr(uc_engine *uc)
 {
     return uc->invalid_addr;

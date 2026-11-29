@@ -1091,6 +1091,9 @@ void uc_mojave_jit_write_end(int prev);
 */
 UNICORN_EXPORT
 void uc_mojave_direct_memory(uc_engine *uc, void *base);
+// Folds guest addresses into the direct-memory window: each address is ANDed
+// with mask (a run of low one bits) before use. Set before running any code.
+void uc_mojave_addr_mask(uc_engine *uc, uint64_t mask);
 
 /*
  Unicorn (mojave): translate for engines that run at the same time on

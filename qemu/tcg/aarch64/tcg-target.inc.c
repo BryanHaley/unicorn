@@ -1850,6 +1850,17 @@ static void tcg_out_qemu_st_direct(TCGContext *s, MemOp memop,
     }
 }
 
+/* Unicorn (mojave): the guest address register, ANDed with the address mask
+   into TMP when one is set. */
+static TCGReg mj_index(TCGContext *s, TCGReg addr)
+{
+    if (!s->uc->mj_addr_mask) {
+        return addr;
+    }
+    tcg_out_logicali(s, I3404_ANDI, TCG_TYPE_I64, TCG_REG_TMP, addr, s->uc->mj_addr_mask);
+    return TCG_REG_TMP;
+}
+
 static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
                             TCGMemOpIdx oi, TCGType ext)
 {
@@ -1861,7 +1872,7 @@ static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
 
     if (s->uc->mj_direct) {
         tcg_out_qemu_ld_direct(s, memop, ext, data_reg,
-                               TCG_REG_X28, TCG_TYPE_I64, addr_reg);
+                               TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         return;
     }
     tcg_out_tlb_read(s, addr_reg, memop, &label_ptr, mem_index, 1);
@@ -1891,7 +1902,7 @@ static void tcg_out_qemu_st(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
 
     if (s->uc->mj_direct) {
         tcg_out_qemu_st_direct(s, memop, data_reg,
-                               TCG_REG_X28, TCG_TYPE_I64, addr_reg);
+                               TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         return;
     }
     tcg_out_tlb_read(s, addr_reg, memop, &label_ptr, mem_index, 0);
@@ -2397,12 +2408,12 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
         tcg_out_mj_sse_fop(s, a0, a1, a2 & 3, a2 >> 2);
         break;
     case INDEX_op_mj_ld128:
-        tcg_out_ldst_r(s, I3312_LDRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, a0);
+        tcg_out_ldst_r(s, I3312_LDRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, mj_index(s, a0));
         tcg_out_st(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
         break;
     case INDEX_op_mj_st128:
         tcg_out_ld(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);
-        tcg_out_ldst_r(s, I3312_STRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, a0);
+        tcg_out_ldst_r(s, I3312_STRVQ, TCG_VEC_TMP, TCG_REG_X28, TCG_TYPE_I64, mj_index(s, a0));
         break;
     case INDEX_op_mj_mov128:
         tcg_out_ld(s, TCG_TYPE_V128, TCG_VEC_TMP, TCG_AREG0, a1);

@@ -4253,6 +4253,17 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
                     tcg_gen_qemu_ld_tl(tcg_ctx, s->T0, s->A0,
                                        s->mem_index, ot | MO_BE);
                     gen_op_mov_reg_v(s, ot, reg, s->T0);
+                } else if (s->uc->mj_addr_mask) {
+                    /* Unicorn (mojave): the masked-address store path has no
+                       spare register for a byte swap, so swap first */
+                    if (ot == MO_16) {
+                        tcg_gen_bswap16_tl(tcg_ctx, s->T0, tcg_ctx->cpu_regs[reg]);
+                    } else if (ot == MO_32) {
+                        tcg_gen_bswap32_tl(tcg_ctx, s->T0, tcg_ctx->cpu_regs[reg]);
+                    } else {
+                        tcg_gen_bswap64_i64(tcg_ctx, s->T0, tcg_ctx->cpu_regs[reg]);
+                    }
+                    tcg_gen_qemu_st_tl(tcg_ctx, s->T0, s->A0, s->mem_index, ot | MO_LE);
                 } else {
                     tcg_gen_qemu_st_tl(tcg_ctx, tcg_ctx->cpu_regs[reg], s->A0,
                                        s->mem_index, ot | MO_BE);
