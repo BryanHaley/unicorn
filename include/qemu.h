@@ -44,6 +44,7 @@ typedef struct RAMList {
     bool freed;
     RAMBlock *mru_block;
     RAMBlock *last_block;
+    ram_addr_t next_offset;
     QLIST_HEAD(, RAMBlock) blocks;
 } RAMList;
 
