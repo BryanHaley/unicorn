@@ -18,6 +18,17 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+/* Unicorn (mojave): min and max as a compare-and-swap loop, as upstream QEMU */
+#ifndef ATOMIC_FN_CMPXCHG
+#ifdef __ATOMIC_RELAXED
+#define ATOMIC_FN_READ(p) atomic_read__nocheck(p)
+#define ATOMIC_FN_CMPXCHG(p, o, n) atomic_cmpxchg__nocheck(p, o, n)
+#else
+#define ATOMIC_FN_READ(p) (*(p))
+#define ATOMIC_FN_CMPXCHG(p, o, n) (*(p) == (o) ? (*(p) = (n), (o)) : *(p))
+#endif
+#endif
+
 #if DATA_SIZE == 16
 # define SUFFIX     o
 # define DATA_TYPE  Int128
@@ -117,8 +128,11 @@ ABI_TYPE ATOMIC_NAME(xchg)(CPUArchState *env, target_ulong addr,
     DATA_TYPE *haddr = ATOMIC_MMU_LOOKUP;
     DATA_TYPE ret;
 
-    ret = *haddr;
-    *haddr = val;
+#ifdef _MSC_VER
+    ret = atomic_xchg__nocheck((long *)haddr, val);
+#else
+    ret = atomic_xchg__nocheck(haddr, val);
+#endif
     ATOMIC_MMU_CLEANUP;
 
     return ret;
@@ -175,12 +189,10 @@ ABI_TYPE ATOMIC_NAME(X)(CPUArchState *env, target_ulong addr,       \
     ATOMIC_MMU_DECLS;                                               \
     XDATA_TYPE *haddr = ATOMIC_MMU_LOOKUP;                          \
     XDATA_TYPE cmp, old, new, val = xval;                           \
-    cmp = *haddr;                                                   \
+    cmp = ATOMIC_FN_READ(haddr);                                    \
     do {                                                            \
         old = cmp; new = FN(old, val);                              \
-        cmp = *haddr;                                               \
-        if (cmp == old)                                          \
-            *haddr = new;                                           \
+        cmp = ATOMIC_FN_CMPXCHG(haddr, old, new);                   \
     } while (cmp != old);                                           \
     ATOMIC_MMU_CLEANUP;                                             \
     return RET;                                                     \
@@ -260,8 +272,11 @@ ABI_TYPE ATOMIC_NAME(xchg)(CPUArchState *env, target_ulong addr,
     ATOMIC_MMU_DECLS;
     DATA_TYPE *haddr = ATOMIC_MMU_LOOKUP;
     ABI_TYPE ret;
-    ret = *haddr;
-    *haddr = BSWAP(val);
+#ifdef _MSC_VER
+    ret = atomic_xchg__nocheck((long *)haddr, BSWAP(val));
+#else
+    ret = atomic_xchg__nocheck(haddr, BSWAP(val));
+#endif
     ATOMIC_MMU_CLEANUP;
     return BSWAP(ret);
 }
@@ -315,12 +330,10 @@ ABI_TYPE ATOMIC_NAME(X)(CPUArchState *env, target_ulong addr,       \
     ATOMIC_MMU_DECLS;                                               \
     XDATA_TYPE *haddr = ATOMIC_MMU_LOOKUP;                          \
     XDATA_TYPE ldo, ldn, old, new, val = xval;                      \
-    ldn = *haddr;                                                   \
+    ldn = ATOMIC_FN_READ(haddr);                                    \
     do {                                                            \
         ldo = ldn; old = BSWAP(ldo); new = FN(old, val);            \
-        ldn = *haddr;                                               \
-        if (ldn == ldo)                                             \
-            *haddr = BSWAP(new);                                    \
+        ldn = ATOMIC_FN_CMPXCHG(haddr, ldo, BSWAP(new));            \
     } while (ldo != ldn);                                           \
     ATOMIC_MMU_CLEANUP;                                             \
     return RET;                                                     \

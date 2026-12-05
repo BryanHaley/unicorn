@@ -1103,6 +1103,14 @@ void uc_mojave_addr_mask(uc_engine *uc, uint64_t mask);
 UNICORN_EXPORT
 void uc_mojave_parallel(void);
 
+/*
+ Unicorn (mojave): called around an atomic the host can't do in one
+ instruction, which runs alone: begin stops every other engine, end lets
+ them go.
+*/
+UNICORN_EXPORT
+void uc_mojave_atomic_step_hook(void (*hook)(bool begin));
+
 /* Unicorn (mojave): the address of the last invalid memory access. */
 UNICORN_EXPORT
 uint64_t uc_mojave_invalid_addr(uc_engine *uc);

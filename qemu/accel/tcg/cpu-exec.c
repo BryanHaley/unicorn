@@ -334,15 +334,19 @@ static inline void cpu_handle_debug_exception(CPUState *cpu)
 
 /* Unicorn (mojave): atomics the host can't do in one instruction (an
    unaligned cmpxchg8b, say) run as a one-instruction block without
-   CF_PARALLEL, one thread at a time. */
+   CF_PARALLEL, with every other engine stopped by mj_atomic_step_hook. */
 static int atomic_step_lock;
 static __thread bool atomic_step_held;
+void (*mj_atomic_step_hook)(bool begin);
 
 static void atomic_step_release(void)
 {
     if (atomic_step_held) {
         atomic_step_held = false;
-        __atomic_store_n(&atomic_step_lock, 0, __ATOMIC_RELEASE);
+        if (mj_atomic_step_hook)
+            mj_atomic_step_hook(false);
+        else
+            __atomic_store_n(&atomic_step_lock, 0, __ATOMIC_RELEASE);
     }
 }
 
@@ -356,8 +360,11 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
         cpu->exception_index = -1;
         cpu->cflags_next_tb = (curr_cflags() & ~CF_PARALLEL) | 1;
         if (!atomic_step_held) {
-            while (__atomic_exchange_n(&atomic_step_lock, 1, __ATOMIC_ACQUIRE))
-                ;
+            if (mj_atomic_step_hook)
+                mj_atomic_step_hook(true);
+            else
+                while (__atomic_exchange_n(&atomic_step_lock, 1, __ATOMIC_ACQUIRE))
+                    ;
             atomic_step_held = true;
         }
         return false;
