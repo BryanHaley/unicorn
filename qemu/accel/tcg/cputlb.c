@@ -946,7 +946,9 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
         tn.addr_read = -1;
     }
 
-    if (prot & PAGE_EXEC) {
+    // Unicorn (mojave): with mj_nx, a page without execute rights gets no code
+    // entry, so get_page_addr_code faults on it.
+    if ((prot & PAGE_EXEC) && !(cpu->uc->mj_nx && !(section->mr->perms & UC_PROT_EXEC))) {
         tn.addr_code = address;
     } else {
         tn.addr_code = -1;
@@ -1155,6 +1157,17 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, target_ulong addr,
             index = tlb_index(env, mmu_idx, addr);
             entry = tlb_entry(env, mmu_idx, addr);
 
+            if (unlikely(uc->mj_nx && entry->addr_code == (target_ulong)-1)) {
+                // Unicorn (mojave): no execute rights (see tlb_set_page_with_attrs).
+                // Dropping translated code: there is none here.
+                if (uc->mj_nx_lookup) {
+                    return -1;
+                }
+                uc->invalid_addr = addr;
+                uc->invalid_error = UC_ERR_FETCH_PROT;
+                cpu_exit(uc->cpu);
+                cpu_loop_exit(uc->cpu);
+            }
             if (unlikely(entry->addr_code & TLB_INVALID_MASK)) {
                 /*
                  * The MMU protection covers a smaller range than a target

@@ -1111,6 +1111,41 @@ void uc_mojave_parallel(void);
 UNICORN_EXPORT
 void uc_mojave_atomic_step_hook(void (*hook)(bool begin));
 
+/*
+ Unicorn (mojave): with direct memory, loads and stores below 1 << bits (the
+ guest's __PAGEZERO) go through Unicorn's memory map, so they fault as an
+ unmapped access. 0 turns it off.
+*/
+UNICORN_EXPORT
+void uc_mojave_null_page(uc_engine *uc, int bits);
+
+/* Unicorn (mojave): blocks for which skip(pc) is true don't make that check. */
+UNICORN_EXPORT
+void uc_mojave_null_skip(uc_engine *uc, bool (*skip)(uc_engine *uc, uint64_t pc));
+
+/*
+ Unicorn (mojave): code only runs from pages with execute rights. Off by
+ default, as Unicorn's direct memory never checks them otherwise.
+*/
+UNICORN_EXPORT
+void uc_mojave_nx(uc_engine *uc, bool on);
+
+/*
+ Unicorn (mojave): fn is told when a guest page (by its host address) gets its
+ first translated block, and when it loses its last.
+*/
+UNICORN_EXPORT
+void uc_mojave_code_page_hook(uc_engine *uc, void (*fn)(uc_engine *uc, void *host, bool has_code));
+
+/*
+ Unicorn (mojave): from a host signal handler, for a fault in this engine's
+ translated code at host_pc: back to the guest instruction, then out of
+ uc_emu_start with err for a guest access at addr, or with UC_ERR_OK to run
+ the instruction again. Doesn't return.
+*/
+UNICORN_EXPORT
+void uc_mojave_host_fault(uc_engine *uc, uintptr_t host_pc, uint64_t addr, uc_err err);
+
 /* Unicorn (mojave): the address of the last invalid memory access. */
 UNICORN_EXPORT
 uint64_t uc_mojave_invalid_addr(uc_engine *uc);

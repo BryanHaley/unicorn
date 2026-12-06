@@ -1320,6 +1320,39 @@ void uc_mojave_addr_mask(uc_engine *uc, uint64_t mask)
 }
 
 UNICORN_EXPORT
+void uc_mojave_code_page_hook(uc_engine *uc, void (*fn)(uc_engine *uc, void *host, bool has_code))
+{
+    uc->mj_code_page = fn;
+}
+
+// From a host signal handler, on a fault in this engine's translated code:
+// back to the guest instruction, then out of the run loop with err, or (with
+// UC_ERR_OK) to run that instruction again.
+UNICORN_EXPORT
+void uc_mojave_host_fault(uc_engine *uc, uintptr_t host_pc, uint64_t addr, uc_err err)
+{
+    uc->mj_host_fault(uc, host_pc, addr, err);
+}
+
+UNICORN_EXPORT
+void uc_mojave_nx(uc_engine *uc, bool on)
+{
+    uc->mj_nx = on;
+}
+
+UNICORN_EXPORT
+void uc_mojave_null_page(uc_engine *uc, int bits)
+{
+    uc->mj_null_bits = bits;
+}
+
+UNICORN_EXPORT
+void uc_mojave_null_skip(uc_engine *uc, bool (*skip)(uc_engine *uc, uint64_t pc))
+{
+    uc->mj_null_skip = skip;
+}
+
+UNICORN_EXPORT
 uint64_t uc_mojave_invalid_addr(uc_engine *uc)
 {
     return uc->invalid_addr;
@@ -1785,7 +1818,7 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
     uint64_t addr = address;
     uint64_t pc;
     uint64_t count, len;
-    bool remove_exec = false;
+    bool remove_exec = false, add_exec = false;
 
     UC_INIT(uc);
 
@@ -1846,6 +1879,7 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
                 ((perms & UC_PROT_EXEC) == 0)) {
                 remove_exec = true;
             }
+            add_exec |= !(mr->perms & UC_PROT_EXEC) && (perms & UC_PROT_EXEC);
             mr->perms = perms;
             uc->readonly_mem(mr, (perms & UC_PROT_WRITE) == 0);
 
@@ -1861,6 +1895,11 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
 
         count += len;
         addr += len;
+    }
+
+    // Unicorn (mojave): with mj_nx the TLB may still say the page has no code
+    if (add_exec && uc->mj_nx) {
+        uc->tcg_flush_tlb(uc);
     }
 
     // if EXEC permission is removed, then quit TB and continue at the same

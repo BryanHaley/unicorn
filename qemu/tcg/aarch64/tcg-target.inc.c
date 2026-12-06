@@ -1928,6 +1928,20 @@ static void mj_st_tso(TCGContext *s, MemOp memop, TCGReg data, TCGReg addr)
     }
 }
 
+/* Unicorn (mojave): an address in the guest's __PAGEZERO branches to the
+   slow path, which faults on it, as Unicorn's map leaves it out. */
+static tcg_insn_unit *mj_null_check(TCGContext *s, TCGReg addr)
+{
+    tcg_insn_unit *label;
+    if (!s->uc->mj_null_tb || tcg_uc_has_hookmem(s)) {
+        return NULL;
+    }
+    tcg_out_shr(s, TCG_TYPE_I64, TCG_REG_TMP, addr, s->uc->mj_null_tb);
+    label = s->code_ptr;
+    tcg_out_insn(s, 3201, CBZ, TCG_TYPE_I64, TCG_REG_TMP, 0);
+    return label;
+}
+
 static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
                             TCGMemOpIdx oi, TCGType ext)
 {
@@ -1938,12 +1952,16 @@ static void tcg_out_qemu_ld(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
     tcg_insn_unit *label_ptr;
 
     if (s->uc->mj_direct) {
+        tcg_insn_unit *null = mj_null_check(s, addr_reg);
         if (mj_tso(s)) {
             mj_ld_tso(s, memop, ext, data_reg, addr_reg);
-            return;
+        } else {
+            tcg_out_qemu_ld_direct(s, memop, ext, data_reg,
+                                   TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         }
-        tcg_out_qemu_ld_direct(s, memop, ext, data_reg,
-                               TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
+        if (null) {
+            add_qemu_ldst_label(s, true, oi, ext, data_reg, addr_reg, s->code_ptr, null);
+        }
         return;
     }
     tcg_out_tlb_read(s, addr_reg, memop, &label_ptr, mem_index, 1);
@@ -1972,12 +1990,16 @@ static void tcg_out_qemu_st(TCGContext *s, TCGReg data_reg, TCGReg addr_reg,
     tcg_insn_unit *label_ptr;
 
     if (s->uc->mj_direct) {
+        tcg_insn_unit *null = mj_null_check(s, addr_reg);
         if (mj_tso(s)) {
             mj_st_tso(s, memop, data_reg, addr_reg);
-            return;
+        } else {
+            tcg_out_qemu_st_direct(s, memop, data_reg,
+                                   TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
         }
-        tcg_out_qemu_st_direct(s, memop, data_reg,
-                               TCG_REG_X28, TCG_TYPE_I64, mj_index(s, addr_reg));
+        if (null) {
+            add_qemu_ldst_label(s, false, oi, (memop & MO_SIZE) == MO_64, data_reg, addr_reg, s->code_ptr, null);
+        }
         return;
     }
     tcg_out_tlb_read(s, addr_reg, memop, &label_ptr, mem_index, 0);

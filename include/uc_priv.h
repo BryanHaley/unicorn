@@ -415,6 +415,14 @@ struct uc_struct {
     uintptr_t mj_direct_base;
     // Unicorn (mojave): if nonzero, guest addresses are ANDed with this first
     uint64_t mj_addr_mask;
+    int mj_null_bits; // guest addresses below 1 << this (__PAGEZERO) take the checked path
+    int mj_null_tb;   // the same for the block being translated
+    bool (*mj_null_skip)(struct uc_struct *uc, uint64_t pc); // a block at pc doesn't check
+    bool mj_nx; // code only runs from pages with execute rights
+    bool mj_nx_lookup; // a code lookup for dropping translated code, not to run it
+    // a guest page (by its host address) has its first translated block, or lost its last
+    void (*mj_code_page)(struct uc_struct *uc, void *host, bool has_code);
+    void (*mj_host_fault)(struct uc_struct *uc, uintptr_t host_pc, uint64_t addr, uc_err err);
     // Unicorn (mojave): the guest pc of the block that host code at p is in
     uint64_t (*mj_guest_pc)(struct uc_struct *uc, uintptr_t p);
     bool no_exit_request; // Disable check_exit_request temporarily. A

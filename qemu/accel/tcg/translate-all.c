@@ -1114,13 +1114,27 @@ static void uc_tb_flush(struct uc_struct *uc) {
     tb_exec_lock(uc);
 }
 
-static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t len) 
+/* Unicorn (mojave): see uc_mojave_host_fault */
+static void mj_host_fault(struct uc_struct *uc, uintptr_t host_pc, uint64_t addr, uc_err err)
+{
+    cpu_restore_state(uc->cpu, host_pc, true);
+    if (err == UC_ERR_OK) {
+        cpu_loop_exit_noexc(uc->cpu);
+    }
+    uc->invalid_addr = addr;
+    uc->invalid_error = err;
+    cpu_exit(uc->cpu);
+    cpu_loop_exit(uc->cpu);
+}
+
+static void uc_invalidate_tb_page(struct uc_struct *uc, uint64_t start_addr, size_t len)
 {
     tb_page_addr_t start, end;
 
     uc->nested_level++;
     if (sigsetjmp(uc->jmp_bufs[uc->nested_level - 1], 0) != 0) {
         // We a get cpu fault in get_page_addr_code, ignore it.
+        uc->mj_nx_lookup = false;
         uc->nested_level--;
         return;
     }
@@ -1132,7 +1146,9 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     // (GPA -> HVA via memory_region_get_ram_addr(mr) + GPA + block->host,
     // GVA -> GPA via tlb & softmmu
     // HVA -> HPA via host mmu)
+    uc->mj_nx_lookup = true;
     start = get_page_addr_code(uc->cpu->env_ptr, start_addr) & (target_ulong)(-1);
+    uc->mj_nx_lookup = false;
 
     uc->nested_level--;
 
@@ -1145,6 +1161,21 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     }
 
     tb_invalidate_phys_range(uc, start, end);
+}
+
+/* Unicorn (mojave): page by page, since neighbouring guest pages can sit in
+   different RAM blocks once protections have split the regions */
+static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t len)
+{
+    uint64_t end = start_addr + len;
+    while (start_addr < end) {
+        uint64_t next = (start_addr & TARGET_PAGE_MASK) + TARGET_PAGE_SIZE;
+        if (next > end || next < start_addr) {
+            next = end;
+        }
+        uc_invalidate_tb_page(uc, start_addr, next - start_addr);
+        start_addr = next;
+    }
 }
 
 static uint64_t mj_guest_pc(struct uc_struct *uc, uintptr_t p)
@@ -1239,6 +1270,7 @@ void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size)
     uc->l1_map = g_malloc0(sizeof(void *) * V_L1_MAX_SIZE);
     /* Invalidate / Cache TBs */
     uc->uc_invalidate_tb = uc_invalidate_tb;
+    uc->mj_host_fault = mj_host_fault;
     uc->uc_gen_tb = uc_gen_tb;
     uc->tb_flush = uc_tb_flush;
     uc->mj_guest_pc = mj_guest_pc;
@@ -1624,6 +1656,9 @@ static inline void tb_page_add(struct uc_struct *uc, PageDesc *p, TranslationBlo
        allocated in a physical page */
     if (!page_already_protected) {
         tlb_protect_code(uc, page_addr);
+        if (uc->mj_code_page) {
+            uc->mj_code_page(uc, qemu_map_ram_ptr(uc, NULL, page_addr), true);
+        }
     }
 }
 
@@ -1717,6 +1752,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     tb_page_addr_t phys_pc, phys_page2;
     target_ulong virt_page2;
     tcg_insn_unit *gen_code_buf;
+
+    /* Unicorn (mojave): whether this block's loads and stores check for __PAGEZERO */
+    cpu->uc->mj_null_tb = cpu->uc->mj_null_bits &&
+        !(cpu->uc->mj_null_skip && cpu->uc->mj_null_skip(cpu->uc, pc)) ? cpu->uc->mj_null_bits : 0;
     int gen_code_size, search_size, max_insns;
 
     assert_memory_lock();
@@ -1954,6 +1993,9 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
     if (!p->first_tb) {
         invalidate_page_bitmap(p);
         tlb_unprotect_code(uc, start);
+        if (uc->mj_code_page) {
+            uc->mj_code_page(uc, qemu_map_ram_ptr(uc, NULL, start & TARGET_PAGE_MASK), false);
+        }
     }
 
 #ifdef TARGET_HAS_PRECISE_SMC
