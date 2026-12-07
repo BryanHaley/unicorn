@@ -1290,6 +1290,14 @@ void uc_mojave_jit_write_end(int prev)
     jit_write_protect(prev);
 }
 
+UNICORN_EXPORT
+bool uc_mojave_jit_mode(uc_engine *uc, bool executable)
+{
+    bool was = uc->current_executable;
+    uc->current_executable = executable;
+    return was;
+}
+
 uint32_t mj_parallel_cflags;
 
 extern void (*mj_atomic_step_hook)(bool begin);

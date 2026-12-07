@@ -1083,6 +1083,12 @@ int uc_mojave_jit_write_begin(void);
 UNICORN_EXPORT
 void uc_mojave_jit_write_end(int prev);
 
+// Sets the engine's record of its thread's JIT mode and returns the old one. Between
+// uc_mojave_jit_write_begin and _end, set it to false while dropping an engine's code,
+// so the drop doesn't switch this thread back to executable, then put it back.
+UNICORN_EXPORT
+bool uc_mojave_jit_mode(uc_engine *uc, bool executable);
+
 /*
  Unicorn (mojave): guest memory is one flat block at host address base, so
  translated code loads and stores base + address directly, skipping the TLB.
