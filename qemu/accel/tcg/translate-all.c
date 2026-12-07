@@ -2234,14 +2234,15 @@ static bool tb_exec_is_locked(struct uc_struct *uc)
     return uc->current_executable;
 }
 
+/* Unicorn (mojave): the thread's real mode decides, not the engine's record,
+ * which a thread that ended inside uc_emu_start or the sim's code drops can
+ * leave stale; trusting it ran translated code in write mode (a bus error). */
 static void tb_exec_change(struct uc_struct *uc, bool executable)
 {
-    assert_executable(uc->current_executable);
-    if (uc->current_executable != executable) {
+    if (thread_executable() != executable) {
         jit_write_protect(executable);
-        uc->current_executable = executable;
-        assert_executable(executable);
     }
+    uc->current_executable = executable;
 }
 #else /* not needed on non-Darwin platforms */
 static bool tb_exec_is_locked(struct uc_struct *uc)
